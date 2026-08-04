@@ -1,0 +1,36 @@
+# English (source language) catalogue for the Omeka S module GeoJSON.
+# Copyright (C) 2026 Bob Coret
+# This file is distributed under the same license as the GeoJson module.
+#
+# Identity catalogue: English is the source language, but shipping an explicit
+# "en" locale makes it resolve instead of falling through to the raw msgid.
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: GeoJson 1.0.0\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-08-05 00:00+0200\n"
+"PO-Revision-Date: 2026-08-05 00:00+0200\n"
+"Last-Translator: Bob Coret\n"
+"Language-Team: English\n"
+"Language: en\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#: config/module.ini:4
+msgid "GeoJSON"
+msgstr "GeoJSON"
+
+#: config/module.ini:5
+msgid ""
+"Renders any Omeka S API item query as an RFC 7946 FeatureCollection, using "
+"format=geojson or an Accept: application/geo+json header."
+msgstr ""
+"Renders any Omeka S API item query as an RFC 7946 FeatureCollection, using "
+"format=geojson or an Accept: application/geo+json header."
+
+#: Module.php:165
+msgid "Result set too large: %1$d items exceeds the maximum of %2$d."
+msgstr "Result set too large: %1$d items exceeds the maximum of %2$d."

@@ -1,0 +1,272 @@
+# GeoJSON
+
+Omeka S module that renders any item query from the REST API as an
+[RFC 7946](https://datatracker.ietf.org/doc/html/rfc7946) `FeatureCollection`.
+
+This module answers a
+[2023 proposal on the Omeka forum](https://forum.omeka.org/t/itemsets-as-geojson-module-proposal/18749)
+for exposing item sets as GeoJSON so they can be put on a map. Nobody replied,
+so the idea ran for a few years as a standalone script at
+[Gouda Tijdmachine](https://www.goudatijdmachine.nl/) before being rewritten as
+this module.
+
+## Requesting GeoJSON
+
+There is no new route. Any API item query works, in two forms:
+
+```bash
+curl 'https://example.org/api/items?item_set_id=1234&format=geojson'
+curl -H 'Accept: application/geo+json' 'https://example.org/api/items?item_set_id=1234'
+```
+
+`geojson` is registered as a first-class API output format, so content
+negotiation and the `Content-Type: application/geo+json` header are handled by
+Omeka core. The `Accept` header is matched explicitly: a browser sending `*/*`
+still gets the usual JSON-LD.
+
+Because it is a normal API query, every Omeka query argument keeps working —
+`item_set_id`, `resource_class_id`, `property[]`, `fulltext_search`, and so on —
+and so do permissions. Items the requester may not see are not in the output.
+
+Items **without** a geometry are silently omitted: a feature needs one.
+
+### Which requests are answered
+
+`geojson` is registered as an API output format globally, which is what makes
+content negotiation work. Requests are then answered in one of two ways:
+
+* **The streaming fast path**, for collection requests on a resource listed in
+  `resources` (default: `items`). This is the one that scales — it resolves the
+  query to ids and streams the output without ever hydrating a resource.
+* **The fallback serializer**, for everything else. It renders whatever items
+  are in the already-hydrated payload, so:
+  * a single-item request (`/api/items/37893?format=geojson`) returns a
+    `FeatureCollection` holding that one feature;
+  * a request for a resource that carries no items — `/api/item_sets?format=geojson`,
+    say — returns an empty `FeatureCollection`, not an error.
+
+Adding a resource to `resources` moves it from the second path to the first.
+Removing one does **not** stop `format=geojson` from being accepted for it; the
+request is simply answered by the fallback instead. Keep `resources` limited to
+what you actually want to stream in bulk.
+
+## Output
+
+The module emits exactly the RFC 7946 members, and nothing else:
+
+```json
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "id": "https://example.org/api/items/37893",
+      "properties": {"title": "Gemeente Gouda, kadastrale sectie A"},
+      "geometry": {"type": "Polygon", "coordinates": [[[4.724438, 52.007094]]]}
+    }
+  ]
+}
+```
+
+Note that `id` is the RFC 7946 **Feature member**, not an entry inside
+`properties`. There is deliberately no collection-level `properties` member —
+RFC 7946 does not define one.
+
+## Configuration
+
+Everything lives in the `geojson` array in `config/module.config.php`. There is
+no admin UI (`configurable = false`); the file is the interface. The shipped
+defaults are Gouda Tijdmachine's mapping — treat them as a worked example and
+replace them with your own terms.
+
+```php
+'geojson' => [
+    'resources'  => ['items'],
+    'precision'  => 6,
+    'max_items'  => 100000,
+    ...
+],
+```
+
+| Key | Meaning |
+|---|---|
+| `resources` | API resources that get the streaming fast path. See [Which requests are answered](#which-requests-are-answered) — this does not restrict which resources accept `format=geojson`. |
+| `precision` | Decimal digits kept by `ST_AsGeoJSON`. 6 digits is about 0.11 m. |
+| `max_items` | Refuse to render more than this many items; the response is a `413`. Guards against someone accidentally exporting a million-item set. |
+| `feature_id` | `api_url` (default), `item_id`, or an RDF term such as `owl:sameAs` to use a persistent identifier. |
+| `thumbnail_property` / `thumbnail_type` | Feature property holding the thumbnail URL of the item's primary media, and which derivative to use. Set the property to `null` to omit thumbnails. |
+
+### Geometry sources
+
+Sources are tried in the configured order, and the first one that yields a
+geometry for an item wins:
+
+```php
+'geometry_sources' => [
+    ['type' => 'data_type_geometry'],
+    ['type' => 'data_type_geography'],
+    ['type' => 'literal_wkt', 'properties' => ['geo:asWKT']],
+    ['type' => 'mapping_feature'],
+],
+```
+
+| Type | Where the geometry comes from |
+|---|---|
+| `data_type_geometry` | `geometry` values stored by module [DataTypeGeometry](https://gitlab.com/Daniel-KM/Omeka-S-module-DataTypeGeometry) |
+| `data_type_geography` | `geography` values stored by the same module |
+| `literal_wkt` | plain literal WKT values of the listed properties, parsed with `ST_GeomFromText` |
+| `mapping_feature` | features of module [Mapping](https://github.com/omeka-s-modules/Mapping) 2.0 and later |
+
+`data_type_geometry` and `data_type_geography` also accept an optional
+`properties` key to restrict them to specific terms. Sources whose table is not
+present are skipped, so the module works whether or not those modules are
+installed. A malformed WKT literal costs that one item its geometry and nothing
+more.
+
+### Property mapping
+
+Property values become feature properties through an ordered list of rules,
+keyed by RDF **term** rather than by numeric property id — ids differ per
+installation and drift when vocabularies are reinstalled. Terms that do not
+exist are logged and skipped.
+
+```php
+'properties' => [
+    ['term' => 'skos:prefLabel', 'key' => 'title'],
+    ['term' => 'sdo:name',       'key' => 'title'],
+    ['term' => 'dcterms:title',  'key' => 'title'],
+],
+```
+
+Each rule takes:
+
+| Field | Values |
+|---|---|
+| `term` | required, the RDF term of the property |
+| `key` | required, the name of the GeoJSON feature property |
+| `source` | `value` (default) · `uri` · `resource_id` · `exists` |
+| `transform` | `none` (default) · `year` · `lower` · `upper` · `int` · `float` · `prefix:<string>` · `suffix:<string>` |
+
+`source` picks which column of the value is used: the literal `value`, the
+`uri` of a URI value, the numeric `resource_id` of a linked resource, or
+`exists`, which emits `"1"` when the property is present at all regardless of
+its content.
+
+`transform` rewrites the result: `year` keeps the first four digits as an
+integer (so `1872-04-01` becomes `1872`), `lower`/`upper` change case,
+`int`/`float` cast numerics, and `prefix:`/`suffix:` wrap the value — e.g.
+`'transform' => 'prefix:Perceel '` turns `GDA01-A1` into `Perceel GDA01-A1`.
+
+**Rules never overwrite a key an earlier rule already filled**, so the order of
+the list is a preference chain. In the example above `skos:prefLabel` wins over
+`sdo:name`, which wins over `dcterms:title`. Several rules may also target the
+same term with different keys, which is how one property can appear both as a
+URI and as its label:
+
+```php
+['term' => 'sdo:mainEntityOfPage', 'key' => 'mainEntityOfPage_uri', 'source' => 'uri'],
+['term' => 'sdo:mainEntityOfPage', 'key' => 'mainEntityOfPage_value'],
+```
+
+Private values are included only when the requester is allowed to view them.
+
+### Caching
+
+Generated collections are cached as files under `OMEKA_PATH/files/geojson/`,
+one per normalised query, plus an `index.json` recording which item sets each
+query touched. Entries are dropped by event — creating, updating or deleting an
+item, item set or media invalidates every entry that could have contained it —
+rather than by waiting out a TTL, so an edit shows up in the next request.
+
+```php
+'cache' => [
+    'enabled' => true,
+    'path'    => null,   // null puts the cache in OMEKA_PATH/files/geojson
+    'ttl'     => 0,      // 0 relies on event invalidation alone
+    'max_age' => 3600,   // the Cache-Control max-age sent to clients
+],
+```
+
+**Only anonymous responses are ever cached.** A response built for a signed-in
+user can contain resources the next visitor is not allowed to see, so
+authenticated requests are always built fresh and never written to the cache.
+This is a security property, not an optimisation — keep it in mind before
+changing how the cache key is computed.
+
+Responses carry `ETag` and `Last-Modified`, and conditional requests are
+answered with `304`.
+
+## Scale
+
+The module never hydrates Omeka resources. It resolves the query to item ids
+with an id-only API search, then builds the output from plain SQL in batches,
+streaming it to disk as it goes — so memory stays flat no matter how large the
+collection is. Rendering a 26,222-item set takes about 1.2 s and 14 MB of
+output while peak memory grows by roughly 6 MB.
+
+## Requirements
+
+| | |
+|---|---|
+| Omeka S | `^4.0.0` |
+| PHP | 8.1 or later (the minimum Omeka S 4 itself requires) |
+| Database | MySQL 5.7.5+ or MariaDB 10.2.4+ |
+
+The database requirement is the only one worth a second look: the module hands
+the geometry conversion to the database with `ST_AsGeoJSON(geometry, precision)`,
+so the server must support that function *and* its precision argument. Every
+MySQL and MariaDB release that Omeka S 4 runs on already does.
+
+Developed and verified against Omeka S 4.2.1, PHP 8.4 and MariaDB 12.0.2; the
+code is linted for PHP 8.4 and 8.5.
+
+### Dependencies
+
+**There are no required dependencies.** No Composer packages, no other Omeka S
+modules — the module is self-contained and works on a stock Omeka S install.
+
+Some *geometry sources* do need a companion module, but only the source itself
+is affected: the module checks whether the backing table exists, skips sources
+it cannot read, and moves on to the next one. An installation with none of these
+modules still serves valid GeoJSON via the `literal_wkt` source (or an empty
+`FeatureCollection` if nothing carries a geometry).
+
+| Geometry source | Needs | Verified with |
+|---|---|---|
+| `data_type_geometry` | [DataTypeGeometry](https://gitlab.com/Daniel-KM/Omeka-S-module-DataTypeGeometry) | 3.4.7 |
+| `data_type_geography` | [DataTypeGeometry](https://gitlab.com/Daniel-KM/Omeka-S-module-DataTypeGeometry) | 3.4.7 |
+| `mapping_feature` | [Mapping](https://github.com/omeka-s-modules/Mapping) 2.0 or later | 2.2.0 |
+| `literal_wkt` | — (plain literal values, no module) | — |
+
+If you remove one of those modules later, drop the matching entry from
+`geometry_sources` too. Leaving it in is harmless — the source is skipped — but
+the configuration then claims something the installation cannot deliver.
+
+Note for packagers: do **not** add `jmikola/geojson` as a dependency — its
+namespace is also `GeoJson\` and would collide with this module's.
+
+## Installation
+
+### From a release zip
+
+1. Download `GeoJson.zip` from the latest release.
+2. Unzip it into your Omeka S `modules/` directory, so the module lives at
+   `modules/GeoJson/`.
+3. In the Omeka S admin, go to **Modules**, find **GeoJSON** and click
+   **Install**.
+
+### From source
+
+```bash
+cd /path/to/omeka-s/modules
+git clone https://github.com/coret/GeoJson.git GeoJson
+```
+
+Then install it from **Modules** in the admin as above.
+
+The directory name **must** be `GeoJson` — Omeka S resolves the module by
+directory name.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
