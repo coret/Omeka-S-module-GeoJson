@@ -17,6 +17,9 @@ use Omeka\Module\AbstractModule;
  * Renders Omeka S API item queries as RFC 7946 GeoJSON.
  *
  * @see https://forum.omeka.org/t/itemsets-as-geojson-module-proposal/18749
+ *
+ * @copyright Bob Coret, 2026
+ * @license https://www.gnu.org/licenses/gpl-3.0.html GPL-3.0-or-later
  */
 class Module extends AbstractModule
 {

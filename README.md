@@ -78,15 +78,15 @@ RFC 7946 does not define one.
 production, publishing its historical collections of the city of Gouda as
 GeoJSON. Five of its item sets, live:
 
-- **Molens** (windmills) — points and polygons
+- **Molens** (windmills, points and polygons) &raquo;
   <https://www.goudatijdmachine.nl/omeka/api/items?item_set_id=92174&format=geojson>
-- **Bruggen** (bridges) — points
+- **Bruggen** (bridges) &raquo; points
   <https://www.goudatijdmachine.nl/omeka/api/items?item_set_id=92170&format=geojson>
-- **Buurten Gouda (BAG)** (neighbourhoods) — polygons
+- **Buurten Gouda (BAG)** (neighbourhoods, polygons) &raquo;
   <https://www.goudatijdmachine.nl/omeka/api/items?item_set_id=45965&format=geojson>
-- **Historische tramwegen** (historic tramways) — multi-linestrings
+- **Historische tramwegen** (historic tramways, multi-linestrings) &raquo;
   <https://www.goudatijdmachine.nl/omeka/api/items?item_set_id=3048796&format=geojson>
-- **Gevelstenen** (gable stones) — points
+- **Gevelstenen** (gable stones, points) &raquo;
   <https://www.goudatijdmachine.nl/omeka/api/items?item_set_id=16&format=geojson>
 
 Those are five of roughly fifty. The full list is on the site's
@@ -317,4 +317,14 @@ PHP-CS-Fixer **v2** name, which v3 does not read; core itself ships
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free Software
+Foundation, either **version 3 of the License, or (at your option) any later
+version**. The full text is in [`LICENSE`](LICENSE).
+
+GPL-3.0 matches Omeka S itself, which this module is a part of at runtime.
+
+The optional geometry sources need no licence consideration: the module reads
+the tables that [DataTypeGeometry](https://gitlab.com/Daniel-KM/Omeka-S-module-DataTypeGeometry)
+and [Mapping](https://github.com/omeka-s-modules/Mapping) create, with plain
+SQL, and uses no code from either.
