@@ -259,13 +259,16 @@ namespace is also `GeoJson\` and would collide with this module's.
 
 ```bash
 cd /path/to/omeka-s/modules
-git clone https://github.com/coret/GeoJson.git GeoJson
+git clone https://github.com/coret/Omeka-S-module-GeoJson.git GeoJson
 ```
 
 Then install it from **Modules** in the admin as above.
 
 The directory name **must** be `GeoJson` — Omeka S resolves the module by
-directory name.
+directory name, and it has to match the `GeoJson` namespace in the code. Note
+that this differs from the repository name, so keep the trailing `GeoJson`
+argument on the clone: without it you get a `Omeka-S-module-GeoJson/` directory
+that Omeka will not load.
 
 ## License
 
