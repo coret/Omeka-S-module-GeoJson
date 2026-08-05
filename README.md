@@ -72,6 +72,28 @@ Note that `id` is the RFC 7946 **Feature member**, not an entry inside
 `properties`. There is deliberately no collection-level `properties` member —
 RFC 7946 does not define one.
 
+## Example
+
+[Gouda Tijdmachine](https://www.goudatijdmachine.nl/) runs this module in
+production, publishing its historical collections of the city of Gouda as
+GeoJSON. Five of its item sets, live:
+
+- **Molens** (windmills) — points and polygons
+  <https://www.goudatijdmachine.nl/omeka/api/items?item_set_id=92174&format=geojson>
+- **Bruggen** (bridges) — points
+  <https://www.goudatijdmachine.nl/omeka/api/items?item_set_id=92170&format=geojson>
+- **Buurten Gouda (BAG)** (neighbourhoods) — polygons
+  <https://www.goudatijdmachine.nl/omeka/api/items?item_set_id=45965&format=geojson>
+- **Historische tramwegen** (historic tramways) — multi-linestrings
+  <https://www.goudatijdmachine.nl/omeka/api/items?item_set_id=3048796&format=geojson>
+- **Gevelstenen** (gable stones) — points
+  <https://www.goudatijdmachine.nl/omeka/api/items?item_set_id=16&format=geojson>
+
+Those are five of roughly fifty. The full list is on the site's
+[data page](https://www.goudatijdmachine.nl/omeka/s/data/page/usageInfo), which
+builds it from a SPARQL query over every item set holding a geometry, so it stays
+current as sets are added.
+
 ## Configuration
 
 Everything lives in the `geojson` array in `config/module.config.php`. There is
