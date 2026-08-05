@@ -117,12 +117,19 @@ class Module extends AbstractModule
             return;
         }
 
+        // Mirror the status codes core would have sent for the same query, so
+        // that asking for GeoJSON never changes what a failure looks like.
+        // NotFoundException extends BadRequestException, so it must come first.
         try {
             return $this->renderGeoJson($request, $resource, $settings);
-        } catch (\Omeka\Api\Exception\BadRequestException $e) {
-            return $this->errorResponse(400, $e->getMessage());
         } catch (\Omeka\Api\Exception\PermissionDeniedException $e) {
             return $this->errorResponse(403, $e->getMessage());
+        } catch (\Omeka\Api\Exception\NotFoundException $e) {
+            return $this->errorResponse(404, $e->getMessage());
+        } catch (\Omeka\Api\Exception\ValidationException $e) {
+            return $this->errorResponse(422, $e->getMessage());
+        } catch (\Omeka\Api\Exception\BadRequestException $e) {
+            return $this->errorResponse(400, $e->getMessage());
         } catch (\Exception $e) {
             $this->getServiceLocator()->get('Omeka\Logger')->err((string) $e);
             return $this->errorResponse(500, $e->getMessage());
