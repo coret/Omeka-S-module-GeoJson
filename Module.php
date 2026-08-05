@@ -177,7 +177,7 @@ class Module extends AbstractModule
 
         $temp = $isCacheable ? $cache->beginWrite() : null;
         if ($temp) {
-            list($stream, $tempPath) = $temp;
+            [$stream, $tempPath] = $temp;
         } else {
             $isCacheable = false;
             $tempPath = tempnam(sys_get_temp_dir(), 'geojson-');

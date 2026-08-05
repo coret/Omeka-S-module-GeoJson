@@ -270,6 +270,29 @@ that this differs from the repository name, so keep the trailing `GeoJson`
 argument on the clone: without it you get a `Omeka-S-module-GeoJson/` directory
 that Omeka will not load.
 
+## Code style
+
+The module follows Omeka S's own code style, as described in the
+[contributing guide](https://omeka.org/s/docs/developer/contributing/): PSR-2
+plus core's additions. `.php-cs-fixer.dist.php` holds core's rule set copied
+verbatim, so the module tracks core instead of inventing a house style; only
+the finder differs, since core's excludes are core-repository paths.
+
+There is nothing to install — run Omeka's own PHP CS Fixer against the module:
+
+```bash
+cd /path/to/omeka-s/modules/GeoJson
+php ../../vendor/bin/php-cs-fixer fix
+```
+
+That needs an Omeka S checkout with its dev dependencies installed
+(`friendsofphp/php-cs-fixer` is in core's `require-dev`); a release zip does not
+carry them. Add `--dry-run --diff` to see what would change without writing.
+
+Note that the contributing guide still calls the file `.php_cs`. That is the
+PHP-CS-Fixer **v2** name, which v3 does not read; core itself ships
+`.php-cs-fixer.dist.php`, which is what this module matches.
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
