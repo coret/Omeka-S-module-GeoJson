@@ -117,14 +117,19 @@ GeoJSON. Five of its item sets, live:
 
 - **Molens** (windmills, points and polygons) &raquo;
   <https://www.goudatijdmachine.nl/omeka/api/items?item_set_id=92174&format=geojson>
-- **Bruggen** (bridges) &raquo; points
+  ([view via geojson.tools](https://geojson.tools/?url=https%3A%2F%2Fwww.goudatijdmachine.nl%2Fomeka%2Fapi%2Fitems%3Fitem_set_id%3D92174%26format%3Dgeojson))
+- **Bruggen** (bridges, points) &raquo;
   <https://www.goudatijdmachine.nl/omeka/api/items?item_set_id=92170&format=geojson>
+  ([view via geojson.tools](https://geojson.tools/?url=https%3A%2F%2Fwww.goudatijdmachine.nl%2Fomeka%2Fapi%2Fitems%3Fitem_set_id%3D92170%26format%3Dgeojson))
 - **Buurten Gouda (BAG)** (neighbourhoods, polygons) &raquo;
   <https://www.goudatijdmachine.nl/omeka/api/items?item_set_id=45965&format=geojson>
+  ([view via geojson.tools](https://geojson.tools/?url=https%3A%2F%2Fwww.goudatijdmachine.nl%2Fomeka%2Fapi%2Fitems%3Fitem_set_id%3D45965%26format%3Dgeojson))
 - **Historische tramwegen** (historic tramways, multi-linestrings) &raquo;
   <https://www.goudatijdmachine.nl/omeka/api/items?item_set_id=3048796&format=geojson>
+  ([view via geojson.tools](https://geojson.tools/?url=https%3A%2F%2Fwww.goudatijdmachine.nl%2Fomeka%2Fapi%2Fitems%3Fitem_set_id%3D3048796%26format%3Dgeojson))
 - **Gevelstenen** (gable stones, points) &raquo;
   <https://www.goudatijdmachine.nl/omeka/api/items?item_set_id=16&format=geojson>
+  ([view via geojson.tools](https://geojson.tools/?url=https%3A%2F%2Fwww.goudatijdmachine.nl%2Fomeka%2Fapi%2Fitems%3Fitem_set_id%3D16%26format%3Dgeojson))
 
 Those are five of roughly fifty. The full list is on the site's
 [data page](https://www.goudatijdmachine.nl/omeka/s/data/page/usageInfo), which
