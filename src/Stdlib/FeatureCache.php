@@ -19,6 +19,11 @@ class FeatureCache
     const INDEX_FILE = 'index.json';
 
     /**
+     * Omeka setting holding the name of this installation's cache directory.
+     */
+    const SECRET_SETTING = 'geojson_cache_secret';
+
+    /**
      * @var string
      */
     protected $path;
@@ -34,6 +39,11 @@ class FeatureCache
     protected $settings;
 
     /**
+     * @var string Hash of the configuration that shapes the output.
+     */
+    protected $fingerprint;
+
+    /**
      * @var array Keys marked for deletion, flushed once at the end of the request.
      */
     protected $pendingInvalidation = [];
@@ -43,11 +53,18 @@ class FeatureCache
      */
     protected $shutdownRegistered = false;
 
-    public function __construct($path, LoggerInterface $logger, array $settings)
+    /**
+     * @param string $path
+     * @param array $settings
+     * @param string $fingerprint Changes whenever the configured mapping changes,
+     *  so that entries built under the old configuration are never served
+     */
+    public function __construct($path, LoggerInterface $logger, array $settings, $fingerprint = '')
     {
         $this->path = rtrim((string) $path, '/');
         $this->logger = $logger;
         $this->settings = $settings;
+        $this->fingerprint = (string) $fingerprint;
     }
 
     /**
@@ -61,19 +78,33 @@ class FeatureCache
     /**
      * Build the cache key of a request.
      *
+     * The URL prefix is part of the key because it ends up inside the response,
+     * as the feature ids, and it is derived from the requested host. Leaving it
+     * out would let one request with a forged Host header write an entry that
+     * every later visitor is then served.
+     *
      * @param string $resource
      * @param array $query
+     * @param string $urlPrefix
      * @return string
      */
-    public function getKey($resource, array $query)
+    public function getKey($resource, array $query, $urlPrefix = '')
     {
         unset($query['format'], $query['pretty_print'], $query['callback']);
         $this->ksortRecursive($query);
-        return sha1($resource . '?' . json_encode($query));
+        return sha1(implode("\0", [
+            $this->fingerprint,
+            (string) $urlPrefix,
+            (string) $resource,
+            (string) json_encode($query),
+        ]));
     }
 
     /**
      * Get the path of a fresh cache file, or null when there is no usable entry.
+     *
+     * The caller must be ready for the file to be gone by the time it opens it:
+     * a concurrent invalidation may unlink it in between.
      *
      * @param string $key
      * @return string|null
@@ -122,23 +153,28 @@ class FeatureCache
      *
      * The rename is atomic, so a concurrent reader never sees a partial file.
      *
+     * On failure the temporary file is left exactly where it was: the caller
+     * still owns it and can serve the response it already built, uncached.
+     *
      * @param string $key
      * @param string $tempPath
      * @param array $itemSetIds Item sets this query was scoped to, empty when unscoped
-     * @return string|null The final path
+     * @return string|null The final path, or null when the entry was not stored
      */
     public function commit($key, $tempPath, array $itemSetIds)
     {
         $file = $this->getPath($key);
         if (!@rename($tempPath, $file)) {
-            @unlink($tempPath);
-            $this->logger->err(sprintf('[GeoJSON] Unable to move the cache file into "%s".', $file));
+            $this->logger->err(sprintf(
+                '[GeoJSON] Unable to move the cache file into "%s"; serving this response uncached.',
+                $file
+            ));
             return null;
         }
         @chmod($file, 0664);
         $this->updateIndex(function (array $index) use ($key, $itemSetIds) {
             $index[$key] = array_values(array_unique(array_map('intval', $itemSetIds)));
-            return $index;
+            return $this->evict($index, $key);
         });
         return $file;
     }
@@ -201,6 +237,37 @@ class FeatureCache
     }
 
     /**
+     * Remove everything this class created, leaving nothing behind on uninstall.
+     *
+     * Only the files the cache is known to write are removed, never the
+     * directory's other contents: the path is configurable and may point
+     * somewhere that holds more than the cache.
+     */
+    public function purge()
+    {
+        if (!is_dir($this->path)) {
+            return;
+        }
+        $files = array_merge(
+            glob($this->path . '/*.geojson') ?: [],
+            glob($this->path . '/tmp-*') ?: [],
+            [$this->path . '/' . self::INDEX_FILE]
+        );
+        foreach (array_keys($this->guardFiles()) as $name) {
+            $files[] = $this->path . '/' . $name;
+        }
+        foreach ($files as $file) {
+            if (is_file($file)) {
+                @unlink($file);
+            }
+        }
+        // Both only succeed if nothing else lives there, which is what we want:
+        // the per-installation directory, then the parent it was created in.
+        @rmdir($this->path);
+        @rmdir(dirname($this->path));
+    }
+
+    /**
      * @param string $key
      * @return string
      */
@@ -210,18 +277,136 @@ class FeatureCache
     }
 
     /**
+     * Drop the oldest entries until the cache is within its configured limits.
+     *
+     * The key space is the query string, which a client controls, so without a
+     * ceiling an unauthenticated caller can fill the disk by varying arguments
+     * that change nothing about the result.
+     *
+     * @param array $index
+     * @param string $keepKey The entry just written, never a candidate
+     * @return array The index with the evicted keys removed
+     */
+    protected function evict(array $index, $keepKey)
+    {
+        $maxEntries = (int) ($this->settings['max_entries'] ?? 0);
+        $maxBytes = (int) ($this->settings['max_bytes'] ?? 0);
+        if ($maxEntries <= 0 && $maxBytes <= 0) {
+            return $index;
+        }
+
+        $entries = [];
+        $bytes = 0;
+        foreach (glob($this->path . '/*.geojson') ?: [] as $file) {
+            $size = @filesize($file);
+            $modified = @filemtime($file);
+            if (false === $size || false === $modified) {
+                continue;
+            }
+            $entries[$file] = ['size' => $size, 'modified' => $modified];
+            $bytes += $size;
+        }
+        // Oldest first. The entry just committed is the newest, so it would be
+        // the last to go even without the explicit guard below.
+        uasort($entries, function ($a, $b) {
+            return $a['modified'] <=> $b['modified'];
+        });
+
+        $keepPath = $this->getPath($keepKey);
+        $count = count($entries);
+        $evicted = 0;
+        foreach ($entries as $file => $entry) {
+            $withinEntries = $maxEntries <= 0 || $count <= $maxEntries;
+            $withinBytes = $maxBytes <= 0 || $bytes <= $maxBytes;
+            if ($withinEntries && $withinBytes) {
+                break;
+            }
+            if ($file === $keepPath) {
+                continue;
+            }
+            @unlink($file);
+            unset($index[basename($file, '.geojson')]);
+            $count--;
+            $bytes -= $entry['size'];
+            $evicted++;
+        }
+
+        if ($evicted) {
+            $this->logger->info(sprintf(
+                '[GeoJSON] Evicted %d cache %s to stay within the configured limits.',
+                $evicted,
+                1 === $evicted ? 'entry' : 'entries'
+            ));
+        }
+        return $index;
+    }
+
+    /**
      * @return bool
      */
     protected function ensureDirectory()
     {
-        if (is_dir($this->path)) {
-            return is_writable($this->path);
-        }
-        if (!@mkdir($this->path, 0775, true) && !is_dir($this->path)) {
+        if (!is_dir($this->path) && !@mkdir($this->path, 0775, true) && !is_dir($this->path)) {
             $this->logger->err(sprintf('[GeoJSON] Unable to create the cache directory "%s".', $this->path));
             return false;
         }
+        if (!is_writable($this->path)) {
+            $this->logger->err(sprintf('[GeoJSON] The cache directory "%s" is not writable.', $this->path));
+            return false;
+        }
+        $this->writeGuardFiles();
         return true;
+    }
+
+    /**
+     * Keep the cache directory off the web.
+     *
+     * The default path is inside Omeka's public files/ directory, so without
+     * these an entry could be fetched straight off disk, bypassing the API and
+     * everything it enforces. Sites that cannot use .htaccess should move the
+     * cache out of the web root with the "path" setting instead.
+     */
+    protected function writeGuardFiles()
+    {
+        foreach ($this->guardFiles() as $name => $contents) {
+            $file = $this->path . '/' . $name;
+            if (!file_exists($file)) {
+                @file_put_contents($file, $contents);
+            }
+        }
+    }
+
+    /**
+     * @return array file name => contents
+     */
+    protected function guardFiles()
+    {
+        return [
+            '.htaccess' => <<<'HTACCESS'
+# The GeoJSON cache is served through the API, never fetched directly.
+<IfModule mod_authz_core.c>
+    Require all denied
+</IfModule>
+<IfModule !mod_authz_core.c>
+    Order deny,allow
+    Deny from all
+</IfModule>
+
+HTACCESS,
+            'web.config' => <<<'WEBCONFIG'
+<?xml version="1.0" encoding="UTF-8"?>
+<configuration>
+    <system.webServer>
+        <security>
+            <authorization>
+                <deny users="*" />
+            </authorization>
+        </security>
+    </system.webServer>
+</configuration>
+
+WEBCONFIG,
+        ];
     }
 
     /**

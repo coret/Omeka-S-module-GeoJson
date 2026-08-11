@@ -26,6 +26,6 @@ msgid ""
 "format=geojson or an Accept: application/geo+json header."
 msgstr ""
 
-#: Module.php:165
+#: Module.php:211
 msgid "Result set too large: %1$d items exceeds the maximum of %2$d."
 msgstr ""

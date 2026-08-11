@@ -50,6 +50,10 @@ Removing one does **not** stop `format=geojson` from being accepted for it; the
 request is simply answered by the fallback instead. Keep `resources` limited to
 what you actually want to stream in bulk.
 
+The fast path answers the request itself rather than going through Omeka's view
+layer, so `callback` is ignored: there is no JSONP wrapping of a
+`FeatureCollection`, on either path. Use CORS instead.
+
 ## Output
 
 The module emits exactly the RFC 7946 members, and nothing else:
@@ -71,6 +75,39 @@ The module emits exactly the RFC 7946 members, and nothing else:
 Note that `id` is the RFC 7946 **Feature member**, not an entry inside
 `properties`. There is deliberately no collection-level `properties` member —
 RFC 7946 does not define one.
+
+### Coordinate reference system
+
+RFC 7946 has exactly one CRS: WGS 84 longitude/latitude (CRS84), in that order.
+The module does not reproject and does not check, because the database function
+it hands the geometry to cannot tell you what the coordinates mean — it just
+converts them. `data_type_geography` is WGS 84 by construction, but a geometry
+stored in a projected system, or a WKT literal parsed by `ST_GeomFromText`
+without an SRID, is emitted exactly as stored and is then **not** valid GeoJSON,
+however well-formed it looks.
+
+If your coordinates are in RD (EPSG:28992), Web Mercator or anything else,
+convert them on the way in. A quick check on any feature: longitude comes first,
+and for the Netherlands both numbers are small — `[4.72, 52.01]`, not
+`[104000, 447000]`.
+
+### Canonical URLs
+
+With the default `feature_id` of `api_url`, each feature's `id` is an absolute
+URL, and its scheme and host come from the request — which means the client's
+`Host` header decides what goes into the output, and cached responses are keyed
+per host so that one client cannot write an entry that is then served to
+everyone else.
+
+On any site reachable under more than one name, or behind a proxy or CDN, set
+the canonical one and take the decision away from the client entirely:
+
+```php
+'base_url' => 'https://example.org',
+```
+
+Only the scheme, host and port are taken from it; the path still comes from
+Omeka's own routing, so this keeps working under a subdirectory install.
 
 ## Example
 
@@ -113,10 +150,11 @@ replace them with your own terms.
 | Key | Meaning |
 |---|---|
 | `resources` | API resources that get the streaming fast path. See [Which requests are answered](#which-requests-are-answered) — this does not restrict which resources accept `format=geojson`. |
+| `base_url` | Scheme and host for the feature `id` URLs. `null` derives them from the request. See [Canonical URLs](#canonical-urls). |
 | `precision` | Decimal digits kept by `ST_AsGeoJSON`. 6 digits is about 0.11 m. |
 | `max_items` | Refuse to render more than this many items; the response is a `413`. Guards against someone accidentally exporting a million-item set. |
 | `feature_id` | `api_url` (default), `item_id`, or an RDF term such as `owl:sameAs` to use a persistent identifier. |
-| `thumbnail_property` / `thumbnail_type` | Feature property holding the thumbnail URL of the item's primary media, and which derivative to use. Set the property to `null` to omit thumbnails. |
+| `thumbnail_property` / `thumbnail_type` | Feature property holding the thumbnail URL of the item's primary media, and which derivative to use. Set the property to `null` to omit thumbnails. Like the rules below, it never overwrites a key that is already filled. |
 
 ### Geometry sources
 
@@ -175,7 +213,8 @@ Each rule takes:
 its content.
 
 `transform` rewrites the result: `year` keeps the first four digits as an
-integer (so `1872-04-01` becomes `1872`), `lower`/`upper` change case,
+integer (so `1872-04-01` becomes `1872`, and `-0500-01-01` becomes `-500`),
+`lower`/`upper` change case,
 `int`/`float` cast numerics, and `prefix:`/`suffix:` wrap the value — e.g.
 `'transform' => 'prefix:Perceel '` turns `GDA01-A1` into `Perceel GDA01-A1`.
 
@@ -195,28 +234,71 @@ Private values are included only when the requester is allowed to view them.
 ### Caching
 
 Generated collections are cached as files under `OMEKA_PATH/files/geojson/`,
-one per normalised query, plus an `index.json` recording which item sets each
-query touched. Entries are dropped by event — creating, updating or deleting an
-item, item set or media invalidates every entry that could have contained it —
-rather than by waiting out a TTL, so an edit shows up in the next request.
+one per query, plus an `index.json` recording which item sets each query
+touched. Entries are dropped by event — creating, updating or deleting an item,
+item set or media invalidates every entry that could have contained it — rather
+than by waiting out a TTL, so an edit shows up in the next request.
 
 ```php
 'cache' => [
-    'enabled' => true,
-    'path'    => null,   // null puts the cache in OMEKA_PATH/files/geojson
-    'ttl'     => 0,      // 0 relies on event invalidation alone
-    'max_age' => 3600,   // the Cache-Control max-age sent to clients
+    'enabled'     => true,
+    'path'        => null,       // null puts the cache in OMEKA_PATH/files/geojson
+    'ttl'         => 0,          // 0 relies on event invalidation alone
+    'max_age'     => 3600,       // the Cache-Control max-age sent to clients
+    'max_entries' => 500,        // 0 for no limit
+    'max_bytes'   => 536870912,  // 512 MiB; 0 for no limit
 ],
 ```
 
+The cache key covers the query, the canonical URL the feature ids are built
+from, and a fingerprint of the configuration above it — so editing your property
+mapping, `precision` or `feature_id` retires every entry built under the old one
+immediately, rather than leaving stale output to be served until something
+happens to be edited.
+
 **Only anonymous responses are ever cached.** A response built for a signed-in
 user can contain resources the next visitor is not allowed to see, so
-authenticated requests are always built fresh and never written to the cache.
-This is a security property, not an optimisation — keep it in mind before
-changing how the cache key is computed.
+authenticated requests are always built fresh, never written to the cache, and
+sent with `Cache-Control: private, no-store` so that no shared cache stores them
+either. This is a security property, not an optimisation — keep it in mind
+before changing how the cache key is computed.
 
-Responses carry `ETag` and `Last-Modified`, and conditional requests are
-answered with `304`.
+One entry is stored per distinct query string, and the query string belongs to
+the client, so `max_entries` and `max_bytes` put a ceiling on what the cache can
+occupy; when either is passed, the least recently written entries go first.
+Do not set both to `0` on a publicly reachable site.
+
+#### Where the entries live
+
+Inside `files/geojson/`, the entries go in a directory whose name is generated
+once per installation and kept in Omeka's settings. This is deliberate:
+`files/` is served by the web server, so an entry under a predictable name could
+be fetched straight off disk, bypassing the API and everything it enforces. An
+`.htaccess` and a `web.config` denying access are written alongside, but plenty
+of servers are configured not to read them (`AllowOverride None`), so the
+unguessable name is what actually carries the guarantee.
+
+If you would rather keep the cache out of the web root entirely — the cleanest
+answer — point `path` somewhere that is not served:
+
+```php
+'path' => '/var/lib/omeka/geojson-cache',
+```
+
+Uninstalling the module removes the cache directory and the setting naming it.
+
+#### Client caching
+
+Responses carry `ETag`, `Last-Modified` and `Vary: Accept`, and conditional
+requests are answered with `304`. The `Vary` matters: the same URL answers with
+GeoJSON or JSON-LD depending on the `Accept` header, so a shared cache that
+ignored it would hand one to a client that asked for the other.
+
+If a proxy or CDN sits in front of Omeka, check that it is not adding cache
+directives of its own on top of these. `immutable`, in particular, tells clients
+not to revalidate at all for the lifetime of the response, which throws away the
+event invalidation above: an edit would then take up to `max_age` to reach a
+browser that already has a copy.
 
 ## Scale
 
@@ -271,7 +353,7 @@ namespace is also `GeoJson\` and would collide with this module's.
 
 ### From a release zip
 
-1. Download `GeoJson.zip` from the latest release.
+1. Download `GeoJson-<version>.zip` from the latest release.
 2. Unzip it into your Omeka S `modules/` directory, so the module lives at
    `modules/GeoJson/`.
 3. In the Omeka S admin, go to **Modules**, find **GeoJSON** and click

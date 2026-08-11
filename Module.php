@@ -1,16 +1,20 @@
 <?php
 namespace GeoJson;
 
+use GeoJson\Stdlib\FeatureCache;
 use Laminas\EventManager\Event;
 use Laminas\EventManager\SharedEventManagerInterface;
 use Laminas\Http\Request as HttpRequest;
 use Laminas\Http\Response as HttpResponse;
 use Laminas\Http\Response\Stream as StreamResponse;
 use Laminas\Mvc\MvcEvent;
+use Laminas\ServiceManager\ServiceLocatorInterface;
+use Laminas\Uri\Http as HttpUri;
 use Omeka\Api\Representation\ItemRepresentation;
 use Omeka\Entity\Item;
 use Omeka\Entity\ItemSet;
 use Omeka\Entity\Media;
+use Omeka\Module as OmekaModule;
 use Omeka\Module\AbstractModule;
 
 /**
@@ -26,9 +30,33 @@ class Module extends AbstractModule
     const FORMAT = 'geojson';
     const MEDIA_TYPE = 'application/geo+json';
 
+    /**
+     * @var array item id => the item sets it belonged to before this request changed it
+     */
+    protected $previousItemSetIds = [];
+
     public function getConfig()
     {
         return include sprintf('%s/config/module.config.php', __DIR__);
+    }
+
+    /**
+     * Leave nothing behind: the cache directory and the setting naming it.
+     */
+    public function uninstall(ServiceLocatorInterface $serviceLocator)
+    {
+        // Tidying up must never be the reason a module cannot be removed:
+        // leftover cache files are an annoyance, a failed uninstall is not.
+        try {
+            // Purge first, since the cache resolves its directory from the setting.
+            $serviceLocator->get('GeoJson\FeatureCache')->purge();
+            $serviceLocator->get('Omeka\Settings')->delete(FeatureCache::SECRET_SETTING);
+        } catch (\Exception $e) {
+            $serviceLocator->get('Omeka\Logger')->err(sprintf(
+                '[GeoJSON] Could not remove the cache directory on uninstall: %s',
+                $e->getMessage()
+            ));
+        }
     }
 
     public function attachListeners(SharedEventManagerInterface $sharedEventManager)
@@ -54,6 +82,10 @@ class Module extends AbstractModule
             foreach (['api.create.post', 'api.update.post', 'api.delete.post'] as $event) {
                 $sharedEventManager->attach($adapter, $event, [$this, 'invalidateCache']);
             }
+        }
+
+        foreach (['api.update.pre', 'api.delete.pre'] as $event) {
+            $sharedEventManager->attach('Omeka\Api\Adapter\ItemAdapter', $event, [$this, 'rememberItemSets']);
         }
     }
 
@@ -130,7 +162,8 @@ class Module extends AbstractModule
         } catch (\Omeka\Api\Exception\NotFoundException $e) {
             return $this->errorResponse(404, $e->getMessage());
         } catch (\Omeka\Api\Exception\ValidationException $e) {
-            return $this->errorResponse(422, $e->getMessage());
+            // Core reports the individual field errors here, not the message.
+            return $this->errorResponse(422, $e->getErrorStore()->getErrors());
         } catch (\Omeka\Api\Exception\BadRequestException $e) {
             return $this->errorResponse(400, $e->getMessage());
         } catch (\Exception $e) {
@@ -155,12 +188,24 @@ class Module extends AbstractModule
         // authenticated user can hold resources the next visitor may not see.
         $identity = $services->get('Omeka\AuthenticationService')->getIdentity();
         $isCacheable = $cache->isEnabled() && !$identity;
-        $key = $cache->getKey($resource, $query);
+
+        // The build context carries the URL prefix that becomes the feature
+        // ids, and that prefix depends on the host the client asked for, so it
+        // has to be part of the key. Without it, one request with a forged Host
+        // header writes an entry that everyone else is then served.
+        $context = $this->getBuildContext($resource);
+        $key = $cache->getKey($resource, $query, $context['api_url_prefix']);
 
         if ($isCacheable) {
             $file = $cache->getFile($key);
+            // A concurrent invalidation may unlink the entry between the lookup
+            // and the open, in which case there is simply nothing to serve and
+            // we fall through and build it again.
             if ($file) {
-                return $this->fileResponse($request, $file, false);
+                $response = $this->fileResponse($request, $file, false, false);
+                if ($response) {
+                    return $response;
+                }
             }
         }
 
@@ -188,7 +233,7 @@ class Module extends AbstractModule
         }
 
         try {
-            $this->getBuilder()->build($itemIds, $stream, $this->getBuildContext($resource));
+            $this->getBuilder()->build($itemIds, $stream, $context);
         } catch (\Exception $e) {
             fclose($stream);
             $isCacheable ? $cache->abortWrite($tempPath) : @unlink($tempPath);
@@ -199,65 +244,143 @@ class Module extends AbstractModule
         if ($isCacheable) {
             $file = $cache->commit($key, $tempPath, $this->getQueryItemSetIds($query));
             if ($file) {
-                return $this->fileResponse($request, $file, false);
+                return $this->fileResponseOrFail($request, $file, false, false);
             }
-            $tempPath = null;
+            // The commit failed and left the temporary file alone, so the
+            // response we just built can still be sent; it is simply not cached.
         }
 
-        return $this->fileResponse($request, $tempPath, true);
+        return $this->fileResponseOrFail($request, $tempPath, true, (bool) $identity);
+    }
+
+    /**
+     * Send a file that must exist, refusing to answer at all if it does not.
+     *
+     * @param string $path
+     * @param bool $cleanup
+     * @param bool $isPrivate
+     * @return HttpResponse
+     */
+    protected function fileResponseOrFail(HttpRequest $request, $path, $cleanup, $isPrivate)
+    {
+        $response = $this->fileResponse($request, $path, $cleanup, $isPrivate);
+        if (!$response) {
+            // Better a logged 500 than a 200 carrying nothing.
+            throw new \RuntimeException(sprintf('Unable to read the generated GeoJSON file "%s".', $path));
+        }
+        return $response;
     }
 
     /**
      * Send a file as the response, streaming it rather than reading it into
      * memory, and answering conditional requests with a 304.
      *
+     * The handle is opened before anything is measured, and the size and
+     * modification time come from that handle, so the response can never
+     * describe a file that has since been replaced or removed.
+     *
      * @param string $path
      * @param bool $cleanup Delete the file once it has been sent
-     * @return HttpResponse
+     * @param bool $isPrivate Whether the body may contain non-public resources
+     * @return HttpResponse|null Null when the file could not be opened
      */
-    protected function fileResponse(HttpRequest $request, $path, $cleanup)
+    protected function fileResponse(HttpRequest $request, $path, $cleanup, $isPrivate)
     {
-        $size = filesize($path);
-        $modified = filemtime($path);
+        $handle = @fopen($path, 'r');
+        if (false === $handle) {
+            return null;
+        }
+        $stat = fstat($handle);
+        $size = $stat['size'];
+        $modified = $stat['mtime'];
         $etag = sprintf('"%s-%s"', dechex($modified), dechex($size));
 
+        $headers = [
+            // This URL answers with either GeoJSON or JSON-LD depending on the
+            // Accept header, so a shared cache must key on it.
+            'Vary' => 'Accept',
+            'Omeka-S-Version' => OmekaModule::VERSION,
+            // A response built for an authenticated user can hold private
+            // values and private thumbnails. It is only ever built fresh, but
+            // saying so is what stops a proxy from storing it and handing it to
+            // the next anonymous visitor.
+            'Cache-Control' => $isPrivate
+                ? 'private, no-store'
+                : 'max-age=' . (int) ($this->getSettings()['cache']['max_age'] ?? 3600),
+        ];
+
         $ifNoneMatch = $request->getHeader('If-None-Match');
-        if (!$cleanup && $ifNoneMatch && trim($ifNoneMatch->getFieldValue()) === $etag) {
+        if (!$cleanup && !$isPrivate && $ifNoneMatch && trim($ifNoneMatch->getFieldValue()) === $etag) {
+            fclose($handle);
             $response = new HttpResponse();
             $response->setStatusCode(304);
-            $response->getHeaders()->addHeaders(['ETag' => $etag]);
+            $response->getHeaders()->addHeaders($headers + ['ETag' => $etag]);
             return $response;
         }
 
-        $maxAge = (int) ($this->getSettings()['cache']['max_age'] ?? 3600);
-
         $response = new StreamResponse();
         $response->setStatusCode(200);
-        $response->setStream(fopen($path, 'r'));
+        $response->setStream($handle);
         $response->setStreamName($path);
         $response->setCleanup($cleanup);
-        $response->getHeaders()->addHeaders([
+        $response->getHeaders()->addHeaders($headers + [
             'Content-Type' => self::MEDIA_TYPE,
             'Content-Length' => $size,
             'Last-Modified' => gmdate('D, d M Y H:i:s', $modified) . ' GMT',
             'ETag' => $etag,
-            'Cache-Control' => 'max-age=' . $maxAge,
         ]);
         return $response;
     }
 
     /**
      * @param int $statusCode
-     * @param string $message
+     * @param array|string $errors The error store of a validation failure, or a message
      * @return HttpResponse
      */
-    protected function errorResponse($statusCode, $message)
+    protected function errorResponse($statusCode, $errors)
     {
         $response = new HttpResponse();
         $response->setStatusCode($statusCode);
-        $response->getHeaders()->addHeaders(['Content-Type' => 'application/json']);
-        $response->setContent(json_encode(['errors' => ['error' => $message]]));
+        $response->getHeaders()->addHeaders([
+            'Content-Type' => 'application/json',
+            'Cache-Control' => 'no-store',
+            'Omeka-S-Version' => OmekaModule::VERSION,
+        ]);
+        $response->setContent(json_encode(
+            ['errors' => is_array($errors) ? $errors : ['error' => $errors]],
+            JSON_INVALID_UTF8_SUBSTITUTE
+        ));
         return $response;
+    }
+
+    /**
+     * Record the item sets an item is in before this request changes it.
+     *
+     * invalidateCache() can only see the item sets an item has once it has been
+     * saved. Without this, moving an item out of a set would leave every entry
+     * scoped to the set it left still holding a copy of it.
+     */
+    public function rememberItemSets(Event $event)
+    {
+        $id = (int) $event->getParam('request')->getId();
+        if (!$id) {
+            return;
+        }
+        // This runs inside every item save, so it must not be able to fail one.
+        // Losing the lookup costs a stale cache entry; throwing would cost the
+        // edit itself.
+        try {
+            $itemSetIds = $this->getServiceLocator()->get('Omeka\Connection')
+                ->executeQuery('SELECT item_set_id FROM item_item_set WHERE item_id = ?', [$id])
+                ->fetchFirstColumn();
+            $this->previousItemSetIds[$id] = array_map('intval', $itemSetIds);
+        } catch (\Exception $e) {
+            $this->getServiceLocator()->get('Omeka\Logger')->err(sprintf(
+                '[GeoJSON] Could not read the item sets of item %d before the change: %s',
+                $id,
+                $e->getMessage()
+            ));
+        }
     }
 
     /**
@@ -270,7 +393,12 @@ class Module extends AbstractModule
         if ($resource instanceof ItemSet) {
             $itemSetIds[] = $resource->getId();
         } elseif ($resource instanceof Item) {
-            $itemSetIds = $this->getItemSetIds($resource);
+            // Both sides of a move: the sets it is in now and the ones it left.
+            $id = $resource->getId();
+            $itemSetIds = array_merge($this->getItemSetIds($resource), $this->previousItemSetIds[$id] ?? []);
+            // Importing tens of thousands of items in one process would
+            // otherwise keep every one of these around until it ends.
+            unset($this->previousItemSetIds[$id]);
         } elseif ($resource instanceof Media) {
             $item = $resource->getItem();
             if ($item) {
@@ -349,8 +477,46 @@ class Module extends AbstractModule
         $services = $this->getServiceLocator();
         $url = $services->get('ViewHelperManager')->get('Url');
         return [
-            'api_url_prefix' => $url('api/default', ['resource' => $resource], ['force_canonical' => true]),
+            'api_url_prefix' => $this->applyBaseUrl(
+                $url('api/default', ['resource' => $resource], ['force_canonical' => true])
+            ),
             'include_private' => $services->get('Omeka\Acl')->userIsAllowed('Omeka\Entity\Resource', 'view-all'),
         ];
+    }
+
+    /**
+     * Pin the scheme and host of a canonical URL to the configured base URL.
+     *
+     * force_canonical takes them from the request, which means the client's
+     * Host header decides what goes into the feature ids. Setting "base_url"
+     * takes that decision away from the client entirely; leaving it unset keeps
+     * the request-derived behaviour, which the cache key then accounts for.
+     *
+     * @param string $url
+     * @return string
+     */
+    protected function applyBaseUrl($url)
+    {
+        $baseUrl = $this->getSettings()['base_url'] ?? null;
+        if (!$baseUrl) {
+            return $url;
+        }
+        // parse_url rather than Laminas\Uri\Http, whose getPort() answers with
+        // the scheme's default port when the URL does not name one. Reading it
+        // back through setPort() would pin that default, turning every feature
+        // id into https://example.org:443/... rather than https://example.org/...
+        $base = parse_url($baseUrl);
+        if (empty($base['host'])) {
+            // Misconfigured. The request-derived URL is wrong in a way the
+            // cache key accounts for; a hostless one would just be broken.
+            return $url;
+        }
+        $uri = new HttpUri($url);
+        $uri->setHost($base['host'])
+            ->setPort($base['port'] ?? null);
+        if (!empty($base['scheme'])) {
+            $uri->setScheme($base['scheme']);
+        }
+        return $uri->toString();
     }
 }

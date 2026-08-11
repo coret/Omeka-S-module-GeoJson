@@ -27,6 +27,14 @@ return [
         // serializer in Module::serialize() instead.
         'resources' => ['items'],
 
+        // Scheme and host to use for the feature "id" URLs. Null derives them
+        // from the request, which means the client's Host header decides what
+        // ends up in the output. Set this to your canonical URL on any site
+        // reachable under more than one name, or fronted by a proxy or CDN.
+        //
+        //   'base_url' => 'https://example.org',
+        'base_url' => null,
+
         // Decimal digits kept by ST_AsGeoJSON. 6 digits is about 0.11 m.
         'precision' => 6,
 
@@ -96,6 +104,15 @@ return [
             // relies on event invalidation alone.
             'ttl' => 0,
             'max_age' => 3600,
+
+            // Ceilings on what the cache may occupy. One entry is stored per
+            // distinct query string, and the query string is the client's to
+            // choose, so without these an anonymous caller can fill the disk by
+            // varying arguments that change nothing about the result. When
+            // either ceiling is passed, the least recently written entries go
+            // first. 0 disables that ceiling.
+            'max_entries' => 500,
+            'max_bytes' => 536870912, // 512 MiB
         ],
     ],
 ];

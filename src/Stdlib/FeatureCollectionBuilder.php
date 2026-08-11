@@ -25,6 +25,13 @@ class FeatureCollectionBuilder
     const CHUNK_SIZE = 5000;
 
     /**
+     * Slashes and unicode are left alone for readability. Malformed UTF-8 is
+     * substituted rather than allowed to fail the encode: one unencodable byte
+     * would otherwise take the whole FeatureCollection down with it.
+     */
+    const JSON_FLAGS = JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE;
+
+    /**
      * @var Connection
      */
     protected $connection;
@@ -163,19 +170,27 @@ class FeatureCollectionBuilder
             $properties[$key] = reset($byPosition);
         }
 
+        // Like the rules themselves, this never overwrites a key that is
+        // already filled, so a rule mapped to the thumbnail's key still wins.
         $thumbnailProperty = $this->settings['thumbnail_property'] ?? null;
-        if ($thumbnailProperty && null !== $thumbnailUrl) {
+        if ($thumbnailProperty && null !== $thumbnailUrl && !array_key_exists($thumbnailProperty, $properties)) {
             $properties[$thumbnailProperty] = $thumbnailUrl;
         }
 
-        $id = $this->buildFeatureId($itemId, $rows, $context);
+        $id = json_encode($this->buildFeatureId($itemId, $rows, $context), self::JSON_FLAGS);
+        $properties = json_encode($properties, self::JSON_FLAGS | JSON_FORCE_OBJECT);
+        if (false === $id || false === $properties) {
+            // Splicing "false" into the output would produce a document that is
+            // not JSON at all, so lose the one feature instead of all of them.
+            $this->logger->err(sprintf(
+                '[GeoJSON] Skipping item %d: it cannot be encoded as JSON (%s).',
+                $itemId,
+                json_last_error_msg()
+            ));
+            return null;
+        }
 
-        return sprintf(
-            '{"type":"Feature","id":%s,"properties":%s,"geometry":%s}',
-            json_encode($id, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
-            json_encode($properties, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_FORCE_OBJECT),
-            $geometry
-        );
+        return sprintf('{"type":"Feature","id":%s,"properties":%s,"geometry":%s}', $id, $properties, $geometry);
     }
 
     /**
@@ -272,7 +287,7 @@ class FeatureCollectionBuilder
                         FROM value
                         WHERE resource_id IN (:ids)
                           AND property_id IN (:property_ids)
-                          AND type = "literal"
+                          AND type = \'literal\'
                           AND value IS NOT NULL';
                 $parameters['property_ids'] = $propertyIds;
                 $types['property_ids'] = Connection::PARAM_INT_ARRAY;

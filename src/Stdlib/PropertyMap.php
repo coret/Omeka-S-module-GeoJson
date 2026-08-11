@@ -162,8 +162,13 @@ class PropertyMap
         }
         switch ($transform) {
             case 'year':
+                // A leading minus is a BCE year, not noise: keep the sign.
+                $isBce = 0 === strpos($value, '-');
                 $year = (int) substr(ltrim($value, '-'), 0, 4);
-                return $year > 0 ? $year : null;
+                if ($year <= 0) {
+                    return null;
+                }
+                return $isBce ? -$year : $year;
             case 'lower':
                 return mb_strtolower($value);
             case 'upper':
@@ -184,7 +189,7 @@ class PropertyMap
     protected function getTermIds()
     {
         if (null === $this->termIds) {
-            $sql = 'SELECT CONCAT(v.prefix, ":", p.local_name) AS term, p.id AS id
+            $sql = 'SELECT CONCAT(v.prefix, \':\', p.local_name) AS term, p.id AS id
                     FROM property p
                     JOIN vocabulary v ON v.id = p.vocabulary_id';
             $this->termIds = array_map('intval', $this->connection->executeQuery($sql)->fetchAllKeyValue());
