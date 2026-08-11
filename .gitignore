@@ -4,3 +4,7 @@
 # Release tooling and its output, deliberately not published.
 /release.sh
 /dist/
+
+# Test tooling, deliberately not published. release.sh still gates on it when
+# it is present in the working tree.
+/test/
