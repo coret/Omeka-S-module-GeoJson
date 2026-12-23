@@ -31,6 +31,12 @@ class Module extends AbstractModule
     const MEDIA_TYPE = 'application/geo+json';
 
     /**
+     * Property filter types whose result depends on resources other than the
+     * one being matched (see filtersOnLinks()).
+     */
+    const LINK_FILTER_TYPES = ['lex', 'nlex', 'lres', 'nlres', 'lkq', 'nlkq', 'resq', 'nresq'];
+
+    /**
      * @var array item id => the item sets it belonged to before this request changed it
      */
     protected $previousItemSetIds = [];
@@ -425,12 +431,46 @@ class Module extends AbstractModule
     /**
      * Item sets a query was scoped to, used to invalidate precisely.
      *
+     * A query that filters on links between resources is not scoped at all:
+     * whether an item matches it depends on other resources, which may sit in
+     * any item set, so an edit anywhere has to invalidate it.
+     *
      * @return array
      */
     protected function getQueryItemSetIds(array $query)
     {
+        if ($this->filtersOnLinks($query)) {
+            return [];
+        }
         $itemSetIds = $query['item_set_id'] ?? [];
         return array_filter(array_map('intval', is_array($itemSetIds) ? $itemSetIds : [$itemSetIds]));
+    }
+
+    /**
+     * Whether a query has a property filter whose result depends on other
+     * resources: the Advanced Search types "is linked with ..." (lex, lres,
+     * lkq) and "is resource matching query" (resq), with their negations.
+     *
+     * Rows are read from both "property" (core's name) and "filter" (Advanced
+     * Search's).
+     *
+     * @return bool
+     */
+    protected function filtersOnLinks(array $query)
+    {
+        foreach (['property', 'filter'] as $key) {
+            if (empty($query[$key]) || !is_array($query[$key])) {
+                continue;
+            }
+            foreach ($query[$key] as $row) {
+                if (is_array($row) && isset($row['type']) && is_string($row['type'])
+                    && in_array($row['type'], self::LINK_FILTER_TYPES, true)
+                ) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /**

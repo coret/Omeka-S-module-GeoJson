@@ -244,6 +244,21 @@ touched. Entries are dropped by event — creating, updating or deleting an item
 item set or media invalidates every entry that could have contained it — rather
 than by waiting out a TTL, so an edit shows up in the next request.
 
+An entry is tied to the item sets in its query's `item_set_id`; an entry without
+one is invalidated by every edit. A query that filters on links between
+resources is treated as having no item sets: with the Advanced Search types
+"is (not) a linked resource" (`lex`, `nlex`), "is (not) linked with resource"
+(`lres`, `nlres`), "is (not) linked with resources matching query" (`lkq`,
+`nlkq`) and "is (not) resource matching query" (`resq`, `nresq`), whether an
+item matches depends on other resources, which may be in any item set. "Streets
+that no photo links to" is such a query: adding a photo changes its result
+without touching any street.
+
+Not covered: item set hierarchies. When a module such as Item Sets Tree expands
+`item_set_id` to include child sets, an edit to an item that is only in a child
+set does not invalidate entries scoped to the parent. Set `ttl` if you rely on
+that.
+
 ```php
 'cache' => [
     'enabled'     => true,
@@ -401,6 +416,23 @@ carry them. Add `--dry-run --diff` to see what would change without writing.
 Note that the contributing guide still calls the file `.php_cs`. That is the
 PHP-CS-Fixer **v2** name, which v3 does not read; core itself ships
 `.php-cs-fixer.dist.php`, which is what this module matches.
+
+## Changelog
+
+### 1.1.0
+
+- Cache entries for queries that filter on links between resources are now
+  invalidated by every edit. Previously such an entry was tied to the item sets
+  in its `item_set_id`, so a change to a linked resource elsewhere (for example
+  a photo that starts linking to a street) left a map showing stale results until
+  something in the queried item set itself was edited. The affected filter types
+  are the Advanced Search `lex`, `nlex`, `lres`, `nlres`, `lkq`, `nlkq`, `resq`
+  and `nresq`, read from both `property` and `filter`. See [Caching](#caching).
+- Documented that item set hierarchies (Item Sets Tree) are not followed by
+  cache invalidation.
+
+Earlier versions are described in the
+[GitHub releases](https://github.com/coret/Omeka-S-module-GeoJson/releases).
 
 ## License
 
